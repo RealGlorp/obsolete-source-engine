@@ -284,6 +284,7 @@ extern bool g_bLargeDispSampleRadius;
 extern bool g_bStaticPropPolys;
 extern bool g_bTextureShadows;
 extern bool g_bShowStaticPropNormals;
+extern int g_numVradStaticPropsLightingStreams;
 extern bool g_bDisablePropSelfShadowing;
 
 enum class IndirectPropLightingMode
@@ -593,7 +594,8 @@ extern int patchSamplesAdded;
 
 void ComputeDetailPropLighting( int iThread );
 void ComputeIndirectLightingAtPoint( Vector &position, Vector &normal, Vector &outColor, 
-									 int iThread, bool force_fast = false, bool bIgnoreNormals = false );
+									 int iThread, bool force_fast = false, bool bIgnoreNormals = false,
+									 const Vector *pSurfaceNormal = nullptr );
 
 //-----------------------------------------------------------------------------
 // VRad static props

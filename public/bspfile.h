@@ -418,6 +418,7 @@ struct dheader_t
 // level feature flags
 constexpr unsigned LVLFLAGS_BAKED_STATIC_PROP_LIGHTING_NONHDR{0x00000001u};	// was processed by vrad with -staticproplighting, no hdr data;
 constexpr unsigned LVLFLAGS_BAKED_STATIC_PROP_LIGHTING_HDR{0x00000002u};   // was processed by vrad with -staticproplighting, in hdr;
+constexpr unsigned LVLFLAGS_BAKED_STATIC_PROP_LIGHTING_3{0x00000008u};     // static prop lighting has 3 colors per vertex, one per bump basis vector
 
 struct dflagslump_t
 {

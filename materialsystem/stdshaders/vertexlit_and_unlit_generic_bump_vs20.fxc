@@ -10,6 +10,7 @@
 //	DYNAMIC: "SKINNING"					"0..1"
 //  DYNAMIC: "MORPHING"					"0..1" [vs30]
 //  DYNAMIC: "NUM_LIGHTS"				"0..2" [vs20]
+//  DYNAMIC: "STATICLIGHT3"			"0..1"
 
 // If using static control flow on Direct3D, we should use the NUM_LIGHTS=0 combo
 //  SKIP: $USE_STATIC_CONTROL_FLOW && ( $NUM_LIGHTS > 0 ) [vs20]
@@ -44,7 +45,11 @@ struct VS_INPUT
 	float4 vBoneIndices		: BLENDINDICES;
 	float4 vNormal			: NORMAL;
 	float4 vColor			: COLOR0;
-	float3 vSpecular		: COLOR1;
+	float3 vSpecular		: COLOR1;		// baked static lighting (first bump basis direction with STATICLIGHT3)
+#if STATICLIGHT3
+	float3 vStaticLight1	: COLOR2;		// baked static lighting, second and third bump basis directions
+	float3 vStaticLight2	: COLOR3;
+#endif
 	// make these float2's and stick the [n n 0 1] in the dot math.
 	float4 vTexCoord0		: TEXCOORD0;
 	float4 vTexCoord1		: TEXCOORD1;
@@ -76,9 +81,9 @@ struct VS_OUTPUT
 	// Stuff that is seen by the pixel shader
 
 	float4 baseTexCoord2_tangentSpaceVertToEyeVectorXY			: TEXCOORD0;
-	float3 lightAtten											: TEXCOORD1;
+	float4 lightAtten											: TEXCOORD1;
 	float4 worldVertToEyeVectorXYZ_tangentSpaceVertToEyeVectorZ	: TEXCOORD2;
-	float3 vWorldNormal											: TEXCOORD3;	// World-space normal
+	float4 vWorldNormal											: TEXCOORD3;	// World-space normal
 	float4 vWorldTangent										: TEXCOORD4;
 #if	USE_WITH_2B
 	float4 vProjPos												: TEXCOORD5;
@@ -86,8 +91,14 @@ struct VS_OUTPUT
 	float3 vWorldBinormal										: TEXCOORD5;
 #endif
 	float4 worldPos_projPosZ									: TEXCOORD6;
-	float3 detailTexCoord_atten3								: TEXCOORD7;
+	float4 detailTexCoord_atten3								: TEXCOORD7;
+#if STATICLIGHT3
+	// the pixel shader doesn't read fogFactorW, its interpolator carries the first baked color
+	// instead (vs_3_0 has no output register left for another one)
+	float4 staticLight0											: COLOR1;
+#else
 	float4 fogFactorW											: COLOR1;
+#endif
 
 #if defined( _X360 ) && FLASHLIGHT
 	float4 flashlightSpacePos									: TEXCOORD8;
@@ -145,9 +156,12 @@ VS_OUTPUT main( const VS_INPUT v )
 	o.vWorldBinormal.xyz = worldTangentT.xyz;
 #endif
 
-	o.fogFactorW = CalcFog( worldPos, vProjPos, g_FogType );
+	float fogFactor = CalcFog( worldPos, vProjPos, g_FogType );
+#if !STATICLIGHT3
+	o.fogFactorW = fogFactor;
+#endif
 #if !defined( _X360 )
-	o.fog = o.fogFactorW;
+	o.fog = fogFactor;
 #endif
 
  	// Needed for water fog alpha and diffuse lighting
@@ -192,6 +206,17 @@ VS_OUTPUT main( const VS_INPUT v )
 
 #if defined( _X360 ) && FLASHLIGHT
 	o.flashlightSpacePos = mul( float4( worldPos, 1.0f ), g_FlashlightWorldToTexture );
+#endif
+
+#if STATICLIGHT3
+	// Baked lighting of the 3 bump basis directions, still in gamma space (decoded in the pixel shader),
+	// packed in the unused interpolator components
+	o.staticLight0 = float4( v.vSpecular.rgb, 1.0f );
+	o.baseTexCoord2_tangentSpaceVertToEyeVectorXY.zw = v.vStaticLight1.rg;
+	o.worldVertToEyeVectorXYZ_tangentSpaceVertToEyeVectorZ.w = v.vStaticLight1.b;
+	o.lightAtten.w = v.vStaticLight2.r;
+	o.vWorldNormal.w = v.vStaticLight2.g;
+	o.detailTexCoord_atten3.w = v.vStaticLight2.b;
 #endif
 
 	return o;

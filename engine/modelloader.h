@@ -249,5 +249,6 @@ void InitStudioModelState( model_t *pModel );
 
 extern bool g_bLoadedMapHasBakedPropLighting;
 extern bool g_bBakedPropLightingNoSeparateHDR;
+extern int g_nBakedPropLightingStreams;
 
 #endif // MOD_LOADER_H

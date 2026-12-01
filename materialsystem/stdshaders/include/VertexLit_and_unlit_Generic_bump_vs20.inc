@@ -88,7 +88,7 @@ public:
 		bool bAllStaticVarsDefined = m_bHALFLAMBERT && m_bUSE_WITH_2B && m_bUSE_STATIC_CONTROL_FLOW;
 		Assert( bAllStaticVarsDefined );
 #endif // _DEBUG
-		return ( 24 * m_nHALFLAMBERT ) + ( 48 * m_nUSE_WITH_2B ) + ( 96 * m_nUSE_STATIC_CONTROL_FLOW ) + 0;
+		return ( 48 * m_nHALFLAMBERT ) + ( 96 * m_nUSE_WITH_2B ) + ( 192 * m_nUSE_STATIC_CONTROL_FLOW ) + 0;
 	}
 };
 #define shaderStaticTest_vertexlit_and_unlit_generic_bump_vs20 vsh_forgot_to_set_static_HALFLAMBERT + vsh_forgot_to_set_static_USE_WITH_2B + vsh_forgot_to_set_static_USE_STATIC_CONTROL_FLOW + 0
@@ -178,6 +178,27 @@ public:
 		m_bNUM_LIGHTS = true;
 #endif
 	}
+private:
+	int m_nSTATICLIGHT3;
+#ifdef _DEBUG
+	bool m_bSTATICLIGHT3;
+#endif
+public:
+	void SetSTATICLIGHT3( int i )
+	{
+		Assert( i >= 0 && i <= 1 );
+		m_nSTATICLIGHT3 = i;
+#ifdef _DEBUG
+		m_bSTATICLIGHT3 = true;
+#endif
+	}
+	void SetSTATICLIGHT3( bool i )
+	{
+		m_nSTATICLIGHT3 = i ? 1 : 0;
+#ifdef _DEBUG
+		m_bSTATICLIGHT3 = true;
+#endif
+	}
 public:
 	vertexlit_and_unlit_generic_bump_vs20_Dynamic_Index()
 	{
@@ -197,16 +218,20 @@ public:
 		m_bNUM_LIGHTS = false;
 #endif // _DEBUG
 		m_nNUM_LIGHTS = 0;
+#ifdef _DEBUG
+		m_bSTATICLIGHT3 = false;
+#endif // _DEBUG
+		m_nSTATICLIGHT3 = 0;
 	}
 	int GetIndex()
 	{
 		// Asserts to make sure that we aren't using any skipped combinations.
 		// Asserts to make sure that we are setting all of the combination vars.
 #ifdef _DEBUG
-		bool bAllDynamicVarsDefined = m_bCOMPRESSED_VERTS && m_bDOWATERFOG && m_bSKINNING && m_bNUM_LIGHTS;
+		bool bAllDynamicVarsDefined = m_bCOMPRESSED_VERTS && m_bDOWATERFOG && m_bSKINNING && m_bNUM_LIGHTS && m_bSTATICLIGHT3;
 		Assert( bAllDynamicVarsDefined );
 #endif // _DEBUG
-		return ( 1 * m_nCOMPRESSED_VERTS ) + ( 2 * m_nDOWATERFOG ) + ( 4 * m_nSKINNING ) + ( 8 * m_nNUM_LIGHTS ) + 0;
+		return ( 1 * m_nCOMPRESSED_VERTS ) + ( 2 * m_nDOWATERFOG ) + ( 4 * m_nSKINNING ) + ( 8 * m_nNUM_LIGHTS ) + ( 24 * m_nSTATICLIGHT3 ) + 0;
 	}
 };
-#define shaderDynamicTest_vertexlit_and_unlit_generic_bump_vs20 vsh_forgot_to_set_dynamic_COMPRESSED_VERTS + vsh_forgot_to_set_dynamic_DOWATERFOG + vsh_forgot_to_set_dynamic_SKINNING + vsh_forgot_to_set_dynamic_NUM_LIGHTS + 0
+#define shaderDynamicTest_vertexlit_and_unlit_generic_bump_vs20 vsh_forgot_to_set_dynamic_COMPRESSED_VERTS + vsh_forgot_to_set_dynamic_DOWATERFOG + vsh_forgot_to_set_dynamic_SKINNING + vsh_forgot_to_set_dynamic_NUM_LIGHTS + vsh_forgot_to_set_dynamic_STATICLIGHT3 + 0

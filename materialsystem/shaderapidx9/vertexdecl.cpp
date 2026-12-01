@@ -15,6 +15,7 @@
 #include "tier0/vprof.h"
 #include "tier1/utlrbtree.h"
 #include "tier1/strtools.h"
+#include "tier1/convar.h"
 
 #include "materialsystem/imaterialsystemhardwareconfig.h"
 #include "materialsystem/imesh.h"
@@ -243,9 +244,23 @@ void PrintVertexDeclaration( const D3DVERTEXELEMENT9 *pDecl )
 //-----------------------------------------------------------------------------
 // Converts format to a vertex decl
 //-----------------------------------------------------------------------------
-template<unsigned declSize>
-void ComputeVertexSpec( VertexFormat_t fmt, D3DVERTEXELEMENT9 (&pDecl)[declSize], bool bStaticLit, bool bUsingFlex, bool bUsingMorph )
+//-----------------------------------------------------------------------------
+// Baked colors per static prop vertex in the loaded map (r_staticlight_streams, set by the engine):
+// 1, or 3 on maps with LVLFLAGS_BAKED_STATIC_PROP_LIGHTING_3 (one color per bump basis vector)
+//-----------------------------------------------------------------------------
+static int GetStaticLightStreams()
 {
+	// the engine registers the convar after the shader API is up, look it up again until it exists
+	static ConVarRef r_staticlight_streams( "r_staticlight_streams", true );
+	if ( !r_staticlight_streams.IsValid() )
+		r_staticlight_streams.Init( "r_staticlight_streams", true );
+	return ( r_staticlight_streams.IsValid() && r_staticlight_streams.GetInt() == 3 ) ? 3 : 1;
+}
+
+template<unsigned declSize>
+void ComputeVertexSpec( VertexFormat_t fmt, D3DVERTEXELEMENT9 (&pDecl)[declSize], int nStaticLightStreams, bool bUsingFlex, bool bUsingMorph )
+{
+	const bool bStaticLit = nStaticLightStreams > 0;
 	unsigned i = 0;
 	WORD offset = 0;
 
@@ -403,14 +418,15 @@ void ComputeVertexSpec( VertexFormat_t fmt, D3DVERTEXELEMENT9 (&pDecl)[declSize]
 		++i;
 	}
 
-	if ( bStaticLit )
+	// force stream 1 to have specular color in it, which is used for baked static lighting.
+	// With 3 streams, the colors of the 3 bump basis vectors go into COLOR1, COLOR2 and COLOR3.
+	for ( int nStream = 0; nStream < nStaticLightStreams; ++nStream )
 	{
-		// force stream 1 to have specular color in it, which is used for baked static lighting
 		pDecl[i].Stream = 1;
-		pDecl[i].Offset = 0;
+		pDecl[i].Offset = (WORD)( nStream * GetVertexElementSize( VERTEX_ELEMENT_SPECULAR, compressionType ) );
 		pDecl[i].Method = D3DDECLMETHOD_DEFAULT;
 		pDecl[i].Usage = D3DDECLUSAGE_COLOR;
-		pDecl[i].UsageIndex = 1; // SPECULAR goes into the second COLOR slot
+		pDecl[i].UsageIndex = (BYTE)( 1 + nStream ); // SPECULAR goes into the second COLOR slot
 		pDecl[i].Type = (BYTE)VertexElementToDeclType( VERTEX_ELEMENT_SPECULAR, compressionType );
 		++i;
 	}
@@ -475,6 +491,7 @@ struct VertexDeclLookup_t
 		STATIC_LIT = 0x1,
 		USING_MORPH = 0x2,
 		USING_FLEX = 0x4,
+		STATIC_LIT3 = 0x8,
 	};
 
 	VertexFormat_t				m_VertexFormat;
@@ -518,9 +535,10 @@ se::win::com::com_ptr<IDirect3DVertexDeclaration9> FindOrCreateVertexDecl(
 	VertexDeclLookup_t lookup;
 	lookup.m_VertexFormat = fmt;
 	lookup.m_nFlags = 0;
+	const int nStaticLightStreams = bStaticLit ? GetStaticLightStreams() : 0;
 	if ( bStaticLit )
 	{
-		lookup.m_nFlags |= VertexDeclLookup_t::STATIC_LIT;
+		lookup.m_nFlags |= nStaticLightStreams == 3 ? VertexDeclLookup_t::STATIC_LIT3 : VertexDeclLookup_t::STATIC_LIT;
 	}
 	if ( bUsingMorph )
 	{
@@ -539,7 +557,7 @@ se::win::com::com_ptr<IDirect3DVertexDeclaration9> FindOrCreateVertexDecl(
 	}
 
 	D3DVERTEXELEMENT9 decl[32];
-	ComputeVertexSpec( fmt, decl, bStaticLit, bUsingFlex, bUsingMorph );
+	ComputeVertexSpec( fmt, decl, nStaticLightStreams, bUsingFlex, bUsingMorph );
 
 	Assert(pD3D);
 	const HRESULT hr = pD3D->CreateVertexDeclaration( decl, &lookup.m_pDecl );

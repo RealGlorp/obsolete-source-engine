@@ -97,6 +97,17 @@ static ConVar r_itemblinkrate( "r_itemblinkrate", "4.5", FCVAR_CHEAT );
 static ConVar r_proplightingpooling( "r_proplightingpooling", "-1.0", FCVAR_CHEAT, "0 - off, 1 - static prop color meshes are allocated from a single shared vertex buffer (on hardware that supports stream offset)" );
 
 //-----------------------------------------------------------------------------
+// Bumped static props only get baked lighting when the map has 3 colors per vertex
+// (one per bump basis vector, vrad -StaticPropLighting) and the bump shaders can use them (ps_2_b and up)
+//-----------------------------------------------------------------------------
+static inline bool BumpedStaticPropsUseStaticLighting()
+{
+	return g_nBakedPropLightingStreams > 1 &&
+		( g_pMaterialSystemHardwareConfig->SupportsPixelShaders_2_b() || g_pMaterialSystemHardwareConfig->ShouldAlwaysUseShaderModel2bShaders() ||
+		  g_pMaterialSystemHardwareConfig->HasFastVertexTextures() );
+}
+
+//-----------------------------------------------------------------------------
 // StudioRender config 
 //-----------------------------------------------------------------------------
 static ConVar	r_showenvcubemap( "r_showenvcubemap", "0", FCVAR_CHEAT );
@@ -719,7 +730,7 @@ public:
 		data->m_hAsyncControlTexel = NULL;
 		data->m_fnHandle = params.m_fnHandle;
 		
-		data->m_nTotalSize = params.m_nMeshes * sizeof( IMesh* ) + params.m_nTotalVertexes * 4;
+		data->m_nTotalSize = params.m_nMeshes * sizeof( IMesh* ) + params.m_nTotalVertexes * 4 * g_nBakedPropLightingStreams;
 		data->m_nMeshes = params.m_nMeshes;
 		data->m_pMeshInfos = new ColorMeshInfo_t[params.m_nMeshes];
 		Q_memset( data->m_pMeshInfos, 0, params.m_nMeshes*sizeof( ColorMeshInfo_t ) );
@@ -730,7 +741,8 @@ public:
 	
 		for ( int i=0; i<params.m_nMeshes; i++ )
 		{
-			VertexFormat_t vertexFormat = VERTEX_SPECULAR;
+			// 3 colors (one per bump basis vector) take the 12 bytes of a normal, 1 color takes the specular
+			VertexFormat_t vertexFormat = g_nBakedPropLightingStreams > 1 ? VERTEX_NORMAL : VERTEX_SPECULAR;
 
 			data->m_pMeshInfos[i].m_pMesh				= NULL;
 			data->m_pMeshInfos[i].m_pPooledVBAllocator	= params.m_pPooledVBAllocator;
@@ -783,8 +795,8 @@ public:
 
 	static size_t EstimatedSize( const colormeshparams_t &params )
 	{
-		// each vertex is a 4 byte color
-		return params.m_nMeshes * sizeof( IMesh* ) + params.m_nTotalVertexes * 4;
+		// each vertex is a 4 byte color per lighting stream
+		return params.m_nMeshes * sizeof( IMesh* ) + params.m_nTotalVertexes * 4 * g_nBakedPropLightingStreams;
 	}
 
 	int					m_nMeshes;
@@ -2112,7 +2124,7 @@ void CModelRender::DrawModelExecute( const DrawModelState_t &state, const ModelR
 
 	bool bStaticLighting = ( state.m_drawFlags & STUDIORENDER_DRAW_STATIC_LIGHTING ) &&
 								( state.m_pStudioHdr->flags & STUDIOHDR_FLAGS_STATIC_PROP ) && 
-								( !bUsesBumpmapping ) && 
+								( !bUsesBumpmapping || BumpedStaticPropsUseStaticLighting() ) && 
 								( pInfo.instance != MODEL_INSTANCE_INVALID ) &&
 								g_pMaterialSystemHardwareConfig->SupportsColorOnSecondStream();
 
@@ -2580,7 +2592,7 @@ int	CModelRender::DrawModelExStaticProp( ModelRenderInfo_t &pInfo )
 
 	bool bStaticLighting = (( drawFlags & STUDIORENDER_DRAW_STATIC_LIGHTING ) &&
 		( state.m_pStudioHdr->flags & STUDIOHDR_FLAGS_STATIC_PROP ) && 
-		( !bUsesBumpmapping ) && 
+		( !bUsesBumpmapping || BumpedStaticPropsUseStaticLighting() ) && 
 		( pInfo.instance != MODEL_INSTANCE_INVALID ) &&
 		g_pMaterialSystemHardwareConfig->SupportsColorOnSecondStream() );
 
@@ -2857,7 +2869,7 @@ int CModelRender::DrawStaticPropArrayFast( StaticPropRenderInfo_t *pProps, int c
 		modelList[i].lodStart = lodStart;
 		modelList[i].lodCount = modelList[i].pStudioHWData ? modelList[i].pStudioHWData->m_NumLODs : 0;
 		bool bBumpMapped = (flags & MODELFLAG_STUDIOHDR_USES_BUMPMAPPING) != 0;
-		modelList[i].bStaticLighting = (( modelList[i].pStudioHdr->flags & STUDIOHDR_FLAGS_STATIC_PROP ) != 0) && !bBumpMapped;
+		modelList[i].bStaticLighting = (( modelList[i].pStudioHdr->flags & STUDIOHDR_FLAGS_STATIC_PROP ) != 0) && ( !bBumpMapped || BumpedStaticPropsUseStaticLighting() );
 		modelList[i].bVertexLit = ( flags & MODELFLAG_VERTEXLIT ) != 0;
 		modelList[i].bNeedsCubemap = ( flags & MODELFLAG_STUDIOHDR_USES_ENV_CUBEMAP ) != 0;
 
@@ -3294,7 +3306,8 @@ void CModelRender::InitColormeshParams( ModelInstance_t &instance, studiohwdata_
 
 	if ( ( instance.m_nFlags & MODEL_INSTANCE_HAS_DISKCOMPILED_COLOR ) &&
 		g_pMaterialSystemHardwareConfig->SupportsStreamOffset() &&
-		 ( r_proplightingpooling.GetInt() == 1 ) )
+		 ( r_proplightingpooling.GetInt() == 1 ) &&
+		 g_nBakedPropLightingStreams == 1 )
 	{
 		// Color meshes can be allocated in a shared pool for static props
 		// (saves memory on X360 due to 4-KiB VB alignment)
@@ -3663,7 +3676,7 @@ void CModelRender::ValidateStaticPropColorData( ModelInstanceHandle_t handle )
 	HardwareVerts::FileHeader_t *pVhvHdr = utlBuf.Base<HardwareVerts::FileHeader_t>();
 	if ( pVhvHdr->m_nVersion != VHV_VERSION || 
 		pVhvHdr->m_nChecksum != (unsigned int)pStudioHdr->checksum || 
-		pVhvHdr->m_nVertexSize != 4 )
+		pVhvHdr->m_nVertexSize != 4 * g_nBakedPropLightingStreams )
 	{
 		// out of sync
 		// mark for debug visualization
@@ -3721,11 +3734,14 @@ void CModelRender::StaticPropColorMeshCallback( void *pContext, const void *pDat
 			
 		CMeshBuilder meshBuilder;
 		meshBuilder.Begin( pStaticPropContext->m_pColorMeshData->m_pMeshInfos[ nID ].m_pMesh, MATERIAL_HETEROGENOUS, numVertexes, 0 );
-		unsigned char *pOut = meshBuilder.Specular();
+		const int numColors = numVertexes * g_nBakedPropLightingStreams;
+		unsigned char *pOut = g_nBakedPropLightingStreams > 1
+			? reinterpret_cast<unsigned char *>( const_cast<float *>( meshBuilder.Normal() ) )
+			: meshBuilder.Specular();
 
 #ifdef DX_TO_GL_ABSTRACTION
 		// OPENGL_SWAP_COLORS
-		for ( int i=0; i < numVertexes; i++ )
+		for ( int i=0; i < numColors; i++ )
 		{
 			unsigned char red = *pIn++;
 			unsigned char green = *pIn++;
@@ -3736,7 +3752,7 @@ void CModelRender::StaticPropColorMeshCallback( void *pContext, const void *pDat
 			*pOut++ = *pIn++; // Alpha goes straight across
 		}
 #else
-		V_memcpy( pOut, pIn, numVertexes * 4 );
+		V_memcpy( pOut, pIn, numColors * 4 );
 #endif
 		meshBuilder.End();
 	}
@@ -4156,7 +4172,24 @@ bool CModelRender::UpdateStaticPropColorData( IHandleEntity *pProp, ModelInstanc
 						{
 							int nVertIndex = pMesh->vertexoffset + pMeshGroup->m_pGroupIndexToMeshIndex[i];
 							Assert( nVertIndex < pModel->numvertices );
-							meshBuilder.Specular3ub( tmpLightingMem[nVertIndex].r, tmpLightingMem[nVertIndex].g, tmpLightingMem[nVertIndex].b );
+							const color24 &c = tmpLightingMem[nVertIndex];
+							if ( g_nBakedPropLightingStreams > 1 )
+							{
+								// same color for the 3 bump basis directions, in the byte order of Specular3ub
+								unsigned char *pOut = reinterpret_cast<unsigned char *>( const_cast<float *>( meshBuilder.Normal() ) );
+								for ( int k = 0; k < g_nBakedPropLightingStreams; ++k, pOut += 4 )
+								{
+#ifdef OPENGL_SWAP_COLORS
+									pOut[0] = c.r; pOut[1] = c.g; pOut[2] = c.b; pOut[3] = 255;
+#else
+									pOut[0] = c.b; pOut[1] = c.g; pOut[2] = c.r; pOut[3] = 255;
+#endif
+								}
+							}
+							else
+							{
+								meshBuilder.Specular3ub( c.r, c.g, c.b );
+							}
 							meshBuilder.AdvanceVertex();
 						}
 

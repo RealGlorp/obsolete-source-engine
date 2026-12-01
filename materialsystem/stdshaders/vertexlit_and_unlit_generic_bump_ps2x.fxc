@@ -23,6 +23,15 @@
 // DYNAMIC: "AMBIENT_LIGHT"				"0..1"
 // DYNAMIC: "FLASHLIGHTSHADOWS"			"0..1"						[ps20b]
 // DYNAMIC: "FLASHLIGHTSHADOWS"			"0..1"						[ps30] [PC]
+// DYNAMIC: "STATICLIGHT3"				"0..1"						[ps20b] [PC]
+// DYNAMIC: "STATICLIGHT3"				"0..1"						[ps30] [PC]
+
+// Baked lighting with 3 colors per vertex (one per bump basis vector) replaces the ambient cube,
+// is not used by the flashlight pass and needs diffuse lighting
+// SKIP: $STATICLIGHT3 && $AMBIENT_LIGHT								[ps20b]
+// SKIP: $STATICLIGHT3 && $AMBIENT_LIGHT								[ps30]
+// SKIP: $STATICLIGHT3 && ( $FLASHLIGHT || !$DIFFUSELIGHTING )			[ps20b]
+// SKIP: $STATICLIGHT3 && ( $FLASHLIGHT || !$DIFFUSELIGHTING )			[ps30]
 
 // We don't use light combos when doing the flashlight
 // SKIP: ( $FLASHLIGHT != 0 ) && ( $NUM_LIGHTS > 0 )				[PC]
@@ -89,6 +98,9 @@ const float4 g_ShaderControls				: register( c12 );
 // 2 registers each - 6 registers total
 PixelShaderLightInfo cLightInfo[3]			: register( c13 );  // through c18
 
+// STATICLIGHT3: x = 1 without HDR, where the baked colors are decoded like lightmaps
+const float4 g_StaticLight3Params			: register( c19 );
+
 const float3 g_EyePos						: register( c20 );
 const float4 g_FogParams					: register( c21 );
 
@@ -107,12 +119,24 @@ sampler FlashlightSampler					: register( s7 );
 sampler ShadowDepthSampler					: register( s8 );	// Flashlight shadow depth map sampler
 sampler DiffuseWarpSampler					: register( s9 );	// Lighting warp sampler (1D texture for diffuse lighting modification)
 
+#if STATICLIGHT3
+// Baked vertex color (gamma space, overbright 2) to linear light. With HDR this is the usual GammaToLinear( 2 * c ).
+// Without HDR, lightmaps use the same encoding but are read through an sRGB texture fetch and scaled by
+// LIGHT_MAP_SCALE: decode the same way so that the props match the brushes around them.
+float3 StaticLight3ToLinear( float3 c )
+{
+	float3 x = saturate( c );
+	float3 vSrgb = ( x <= 0.04045f ) ? ( x / 12.92f ) : pow( ( x + 0.055f ) / 1.055f, 2.4f );
+	return lerp( GammaToLinear( c * 2.0f ), vSrgb * LIGHT_MAP_SCALE, g_StaticLight3Params.x );
+}
+#endif
+
 struct PS_INPUT
 {
 	float4 baseTexCoord2_tangentSpaceVertToEyeVectorXY			: TEXCOORD0;
-	float3 lightAtten											: TEXCOORD1;
+	float4 lightAtten											: TEXCOORD1;
 	float4 worldVertToEyeVectorXYZ_tangentSpaceVertToEyeVectorZ	: TEXCOORD2;
-	float3 vWorldNormal											: TEXCOORD3;	// World-space normal
+	float4 vWorldNormal											: TEXCOORD3;	// World-space normal
 	float4 vWorldTangent										: TEXCOORD4;
 #if ((defined(SHADER_MODEL_PS_2_B) || defined(SHADER_MODEL_PS_3_0)))
 	float4 vProjPos												: TEXCOORD5;
@@ -120,8 +144,12 @@ struct PS_INPUT
 	float3 vWorldBinormal										: TEXCOORD5;
 #endif
 	float4 worldPos_projPosZ									: TEXCOORD6;
-	float3 detailTexCoord_atten3								: TEXCOORD7;
+	float4 detailTexCoord_atten3								: TEXCOORD7;
+#if STATICLIGHT3
+	float4 staticLight0											: COLOR1;	// first baked color, see the vertex shader
+#else
 	float4 fogFactorW											: COLOR1;
+#endif
 
 #if defined( _X360 )
 #if FLASHLIGHT
@@ -189,7 +217,7 @@ float4 main( PS_INPUT i ) : COLOR
 #endif
 
 	// Unpack four light attenuations
-	float4 vLightAtten = float4( i.lightAtten, i.detailTexCoord_atten3.z );
+	float4 vLightAtten = float4( i.lightAtten.xyz, i.detailTexCoord_atten3.z );
 
 	float4 baseColor = float4( 1.0f, 1.0f, 1.0f, 1.0f );
 	baseColor = tex2D( BaseTextureSampler, i.baseTexCoord2_tangentSpaceVertToEyeVectorXY.xy );
@@ -213,7 +241,7 @@ float4 main( PS_INPUT i ) : COLOR
 	if ( bDiffuseLighting || bFlashlight || bCubemap || bSelfIllumFresnel )
 	{
 		// dimhotepus: Fix float4 -> float3 downcast warnings.
-		worldSpaceNormal = Vec3TangentToWorld( tangentSpaceNormal, i.vWorldNormal, i.vWorldTangent.xyz, vWorldBinormal );
+		worldSpaceNormal = Vec3TangentToWorld( tangentSpaceNormal, i.vWorldNormal.xyz, i.vWorldTangent.xyz, vWorldBinormal );
 #if ( defined(SHADER_MODEL_PS_2_B) || defined(SHADER_MODEL_PS_3_0) )
 		worldSpaceNormal = normalize( worldSpaceNormal );
 #else
@@ -227,6 +255,21 @@ float4 main( PS_INPUT i ) : COLOR
 				float3( 0.0f, 0.0f, 0.0f ), false, bAmbientLight, vLightAtten,
 				cAmbientCube, NormalizeSampler, nNumLights, cLightInfo, bHalfLambert,
 				false, 1.0f, bDoDiffuseWarp, DiffuseWarpSampler );
+
+#if STATICLIGHT3
+		// Baked lighting of the 3 bump basis directions, weighted by the normal map like bumped
+		// lightmaps on brushes. The vertex colors are in gamma space with the usual overbright of 2.
+		float3 vStaticLight0 = StaticLight3ToLinear( i.staticLight0.rgb );
+		float3 vStaticLight1 = StaticLight3ToLinear( float3( i.baseTexCoord2_tangentSpaceVertToEyeVectorXY.zw, i.worldVertToEyeVectorXYZ_tangentSpaceVertToEyeVectorZ.w ) );
+		float3 vStaticLight2 = StaticLight3ToLinear( float3( i.lightAtten.w, i.vWorldNormal.w, i.detailTexCoord_atten3.w ) );
+
+		float3 dp;
+		dp.x = saturate( dot( tangentSpaceNormal, bumpBasis[0] ) );
+		dp.y = saturate( dot( tangentSpaceNormal, bumpBasis[1] ) );
+		dp.z = saturate( dot( tangentSpaceNormal, bumpBasis[2] ) );
+		dp *= dp;
+		diffuseLighting += ( dp.x * vStaticLight0 + dp.y * vStaticLight1 + dp.z * vStaticLight2 ) / max( dot( dp, float3( 1.0f, 1.0f, 1.0f ) ), 0.0001f );
+#endif
 	}
 
 	// dimhotepus: Fix float4 -> float3 downcast warnings.

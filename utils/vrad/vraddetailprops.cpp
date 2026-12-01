@@ -659,8 +659,14 @@ static void ComputeAmbientLightingAtPoint( int iThread, const Vector &origin, Ve
 // sources at each ray termination.
 //-----------------------------------------------------------------------------
 void ComputeIndirectLightingAtPoint( Vector &position, Vector &normal, Vector &outColor,
-									 int iThread, bool force_fast, bool bIgnoreNormals )
+									 int iThread, bool force_fast, bool bIgnoreNormals,
+									 const Vector *pSurfaceNormal )
 {
+	// pSurfaceNormal (static props with 3 colors per vertex): only the directions above the surface are traced, which matters
+	// when the lighting is gathered for a direction other than the surface normal (bump basis), and each ray
+	// starts one unit along its direction. A vertex often lies exactly on a BSP plane (prop flush with a brush)
+	// and a ray starting on a node plane hits the faces of that plane right away (TestPointAgainstSurface
+	// accepts points up to a luxel outside of a face), so it gets the light of the wrong face, often black
 	Ray_t			ray;
 	CLightSurface	surfEnum(iThread);
 
@@ -693,12 +699,22 @@ void ComputeIndirectLightingAtPoint( Vector &position, Vector &normal, Vector &o
 
 		totalDot += dot;
 
+		if ( pSurfaceNormal && DotProduct( *pSurfaceNormal, samplingNormal ) <= EQUAL_EPSILON )
+		{
+			// below the surface: no light comes from there
+			continue;
+		}
+
 		// trace to determine surface
 		Vector vEnd;
+		Vector vStart = position;
+		if ( pSurfaceNormal )
+			vStart += samplingNormal;
+
 		VectorScale( samplingNormal, MAX_TRACE_LENGTH, vEnd );
 		VectorAdd( position, vEnd, vEnd );
 
-		ray.Init( position, vEnd, vec3_origin, vec3_origin );
+		ray.Init( vStart, vEnd, vec3_origin, vec3_origin );
 		if ( !surfEnum.FindIntersection( ray ) )
 			continue;
 

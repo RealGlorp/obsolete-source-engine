@@ -31,6 +31,7 @@
 #include "materialsystem/imaterial.h"
 #include "materialsystem/hardwareverts.h"
 #include "materialsystem/hardwaretexels.h"
+#include "../../materialsystem/colorspace.h"
 #include "mpivrad.h"
 #include "vtf/vtf.h"
 #include "bitmap/tgawriter.h"
@@ -42,6 +43,19 @@
 
 
 #define ALIGN_TO_POW2(x,y) (((x)+(y-1))&~(y-1))
+
+// Baked colors per static prop vertex: 3, one per bump basis vector (as in CS:GO), weighted per pixel
+// by the normal map in the bump shaders like bumped lightmaps on brushes. Props without $bumpmap get
+// the same color 3 times.
+int g_numVradStaticPropsLightingStreams = 3;
+
+// Same basis as bumpBasis[] in the shaders, in tangent space (S, T, N)
+static const Vector s_StaticPropBumpBasis[NUM_BUMP_VECTS] =
+{
+	Vector(  0.81649661064147949f,  0.0f,                 0.57735025882720947f ),
+	Vector( -0.40824833512306213f,  0.70710676908493042f, 0.57735025882720947f ),
+	Vector( -0.40824821591377258f, -0.7071068286895752f,  0.57735025882720947f ),
+};
 
 // identifies a vertex embedded in solid
 // lighting will be copied from nearest valid neighbor
@@ -56,6 +70,7 @@ struct badVertex_t
 struct colorVertex_t
 {
 	Vector	m_Color;
+	Vector	m_BumpColors[NUM_BUMP_VECTS];	// one per bump basis vector
 	Vector	m_Position;
 	bool	m_bValid;
 };
@@ -292,11 +307,13 @@ private:
 		CUtlBuffer		m_VtxBuf;
 		CUtlVector<int>	m_textureShadowIndex;	// each texture has an index if this model casts texture shadows
 		CUtlVector<int>	m_triangleMaterialIndex;// each triangle has an index if this model casts texture shadows
+		bool			m_bHasBumpmap;			// a material of the model has $bumpmap
 	};
 
 	struct MeshData_t
 	{
 		CUtlVector<Vector>	m_VertexColors;
+		CUtlVector<Vector>	m_VertexBumpColors;	// NUM_BUMP_VECTS per vertex
 		CUtlMemory<byte>	m_TexelsEncoded;
 		int					m_nLod;
 	};
@@ -958,6 +975,32 @@ bool IsModelTextureShadowsForced( const char *pModelName )
 //-----------------------------------------------------------------------------
 // Creates a collision model (based on the render geometry!)
 //-----------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
+// True if a material of the model has $bumpmap: its static prop shader will be the bump one
+//-----------------------------------------------------------------------------
+static bool ModelHasBumpmap( studiohdr_t *pHdr )
+{
+	for ( int i = 0; i < pHdr->numtextures; i++ )
+	{
+		for ( int j = 0; j < pHdr->numcdtextures; j++ )
+		{
+			char szPath[MAX_PATH];
+			V_sprintf_safe( szPath, "materials/%s%s.vmt", pHdr->pCdtexture( j ), pHdr->pTexture( i )->pszName() );
+			Q_FixSlashes( szPath, CORRECT_PATH_SEPARATOR );
+
+			CUtlBuffer buf( (intp)0, 0, CUtlBuffer::TEXT_BUFFER );
+			if ( !LoadFileIntoBuffer( buf, szPath ) )
+				continue;
+
+			KeyValuesAD pVMT( "vmt" );
+			if ( pVMT->LoadFromBuffer( szPath, buf ) && pVMT->FindKey( "$bumpmap" ) )
+				return true;
+			break;
+		}
+	}
+	return false;
+}
+
 void CVradStaticPropMgr::CreateCollisionModel( char const* pModelName )
 {
 	CUtlBuffer buf;
@@ -967,6 +1010,7 @@ void CVradStaticPropMgr::CreateCollisionModel( char const* pModelName )
 	intp i = m_StaticPropDict.AddToTail();
 	m_StaticPropDict[i].m_pModel = NULL;
 	m_StaticPropDict[i].m_pStudioHdr = NULL;
+	m_StaticPropDict[i].m_bHasBumpmap = false;
 
 	if ( !LoadStudioModel( pModelName, buf ) )
 	{
@@ -1014,6 +1058,11 @@ void CVradStaticPropMgr::CreateCollisionModel( char const* pModelName )
 	{
 		// failed, leave state identified as disabled
 		m_StaticPropDict[i].m_VtxBuf.Purge();
+	}
+
+	if ( g_numVradStaticPropsLightingStreams > 1 )
+	{
+		m_StaticPropDict[i].m_bHasBumpmap = ModelHasBumpmap( pHdr );
 	}
 
 	if ( g_bTextureShadows )
@@ -1164,8 +1213,10 @@ bool PositionInSolid( Vector &position )
 // Trace from a vertex to each direct light source, accumulating its contribution.
 //-----------------------------------------------------------------------------
 void ComputeDirectLightingAtPoint( Vector &position, Vector &normal, Vector &outColor, int iThread,
-								   int static_prop_id_to_skip=-1, int nLFlags = 0)
+								   int static_prop_id_to_skip=-1, int nLFlags = 0, const Vector *pSurfaceNormal = nullptr )
 {
+	// pSurfaceNormal: when the lighting is gathered for a direction other than the surface normal
+	// (bump basis), the lights behind the surface are skipped
 	SSE_sampleLightOutput_t	sampleOutput;
 
 	outColor.Init();
@@ -1201,6 +1252,8 @@ void ComputeDirectLightingAtPoint( Vector &position, Vector &normal, Vector &out
 				fudge = dl->light.origin-position;
 				VectorNormalize( fudge );
 			}
+			if ( pSurfaceNormal && DotProduct( *pSurfaceNormal, fudge ) <= 0.0f )
+				continue;
 			fudge *= flFudgeFactor;
 			adjusted_pos += fudge;
 		}
@@ -1269,6 +1322,8 @@ void CVradStaticPropMgr::ApplyLightingToStaticProp( int iStaticProp, CStaticProp
 						if (colorVerts)
 						{
 							prop.m_MeshData[nMeshIdx].m_VertexColors.AddMultipleToTail( pStripGroup->numVerts );
+							if ( g_numVradStaticPropsLightingStreams > 1 )
+								prop.m_MeshData[nMeshIdx].m_VertexBumpColors.AddMultipleToTail( pStripGroup->numVerts * NUM_BUMP_VECTS );
 							prop.m_MeshData[nMeshIdx].m_nLod = nLod;
 
 							for ( int nVertex = 0; nVertex < pStripGroup->numVerts; ++nVertex )
@@ -1277,6 +1332,11 @@ void CVradStaticPropMgr::ApplyLightingToStaticProp( int iStaticProp, CStaticProp
 
 								Assert( nIndex < pStudioModel->numvertices );
 								prop.m_MeshData[nMeshIdx].m_VertexColors[nVertex] = (*colorVerts)[nIndex].m_Color;
+								if ( g_numVradStaticPropsLightingStreams > 1 )
+								{
+									for ( int nBump = 0; nBump < NUM_BUMP_VECTS; ++nBump )
+										prop.m_MeshData[nMeshIdx].m_VertexBumpColors[nVertex * NUM_BUMP_VECTS + nBump] = (*colorVerts)[nIndex].m_BumpColors[nBump];
+								}
 							}
 						}
 
@@ -1323,6 +1383,30 @@ void CVradStaticPropMgr::ApplyLightingToStaticProp( int iStaticProp, CStaticProp
 // sources at each ray termination. Use the winding data to distribute the unique vertexes
 // into the rendering layout.
 //-----------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
+// Scale the colors of the 3 bump basis directions so that their average is the flat color.
+// The bump directions lean 55 degrees away from the normal, so they get less light than
+// the normal: without this, flat parts of bumped props would be darker than unbumped props.
+//-----------------------------------------------------------------------------
+static void NormalizeStaticPropBumpColors( const Vector &flatColor, Vector (&bumpColors)[NUM_BUMP_VECTS] )
+{
+	for ( int c = 0; c < 3; ++c )
+	{
+		const float flAverage = ( bumpColors[0][c] + bumpColors[1][c] + bumpColors[2][c] ) * ( 1.0f / NUM_BUMP_VECTS );
+		if ( flAverage > 1e-6f )
+		{
+			const float flScale = flatColor[c] / flAverage;
+			for ( auto &b : bumpColors )
+				b[c] *= flScale;
+		}
+		else
+		{
+			for ( auto &b : bumpColors )
+				b[c] = flatColor[c];
+		}
+	}
+}
+
 void CVradStaticPropMgr::ComputeLighting( CStaticProp &prop, int iThread, int prop_index, CComputeStaticPropLightingResults *pResults )
 {
 	CUtlVector<badVertex_t>		badVerts;
@@ -1392,6 +1476,10 @@ void CVradStaticPropMgr::ComputeLighting( CStaticProp &prop, int iThread, int pr
 					GenerateLightmapSamplesForMesh( matPos, matNormal, iThread, skip_prop, nFlags, prop.m_LightmapImageWidth, prop.m_LightmapImageHeight, pStudioHdr, pStudioModel, pVtxModel, meshID, pResults );
 				}
 
+				// Bumped props get the lighting of the 3 bump basis directions, along the tangent frame of each vertex
+				const bool bBumpLighting = g_numVradStaticPropsLightingStreams > 1 && dict.m_bHasBumpmap &&
+					vertData->HasTangentData() && !g_bShowStaticPropNormals;
+
 				// If we do lightmapping, we also do vertex lighting as a potential fallback. This may change.
 				for ( int vertexID = 0; vertexID < pStudioMesh->numvertices; ++vertexID )
 				{
@@ -1422,6 +1510,10 @@ void CVradStaticPropMgr::ComputeLighting( CStaticProp &prop, int iThread, int pr
 														skip_prop, nFlags );
 						Vector indirectColor(0,0,0);
 
+						// With 3 colors per vertex, the bounced light is gathered with the surface normal so that
+						// its rays leave the surface cleanly, see ComputeIndirectLightingAtPoint
+						const Vector *pIndirectSurfaceNormal = g_numVradStaticPropsLightingStreams > 1 ? &sampleNormal : nullptr;
+
 						if (g_bShowStaticPropNormals)
 						{
 							directColor= sampleNormal;
@@ -1431,15 +1523,47 @@ void CVradStaticPropMgr::ComputeLighting( CStaticProp &prop, int iThread, int pr
 						else
 						{
 							if (numbounce >= 1)
-								ComputeIndirectLightingAtPoint( 
-									samplePosition, sampleNormal, 
+								ComputeIndirectLightingAtPoint(
+									samplePosition, sampleNormal,
 									indirectColor, iThread, true,
-									( prop.m_Flags & STATIC_PROP_IGNORE_NORMALS) != 0 );
+									( prop.m_Flags & STATIC_PROP_IGNORE_NORMALS) != 0, pIndirectSurfaceNormal );
 						}
 						
 						colorVerts[numVertexes].m_bValid = true;
 						colorVerts[numVertexes].m_Position = samplePosition;
 						VectorAdd( directColor, indirectColor, colorVerts[numVertexes].m_Color );
+
+						Vector (&bumpColors)[NUM_BUMP_VECTS] = colorVerts[numVertexes].m_BumpColors;
+						if ( bBumpLighting )
+						{
+							// same tangent frame as the bump vertex shader: T = cross( N, S ) * sign
+							const Vector4D &tangent = *vertData->TangentS( vertexID );
+							Vector tangentS;
+							VectorTransform( tangent.AsVector3D(), matNormal, tangentS );
+							tangentS -= sampleNormal * DotProduct( tangentS, sampleNormal );
+							VectorNormalize( tangentS );
+							Vector tangentT = CrossProduct( sampleNormal, tangentS ) * tangent.w;
+
+							for ( int nBump = 0; nBump < NUM_BUMP_VECTS; ++nBump )
+							{
+								const Vector &b = s_StaticPropBumpBasis[nBump];
+								Vector bumpNormal = tangentS * b.x + tangentT * b.y + sampleNormal * b.z;
+								VectorNormalize( bumpNormal );
+
+								Vector bumpDirect( 0, 0, 0 ), bumpIndirect( 0, 0, 0 );
+								ComputeDirectLightingAtPoint( direct_pos, bumpNormal, bumpDirect, iThread, skip_prop, nFlags, &sampleNormal );
+								if ( numbounce >= 1 )
+									ComputeIndirectLightingAtPoint( samplePosition, bumpNormal, bumpIndirect, iThread, true,
+										( prop.m_Flags & STATIC_PROP_IGNORE_NORMALS ) != 0, &sampleNormal );
+								VectorAdd( bumpDirect, bumpIndirect, bumpColors[nBump] );
+							}
+							NormalizeStaticPropBumpColors( colorVerts[numVertexes].m_Color, bumpColors );
+						}
+						else
+						{
+							for ( auto &b : bumpColors )
+								b = colorVerts[numVertexes].m_Color;
+						}
 					}
 					
 					numVertexes++;
@@ -1508,8 +1632,11 @@ void CVradStaticPropMgr::ComputeLighting( CStaticProp &prop, int iThread, int pr
 
 					// save results, not changing valid status
 					// to ensure this offset position is not considered as a viable candidate
-					colorVerts[badVerts[nBadVertex].m_ColorVertex].m_Position = bestPosition;
-					VectorAdd( directColor, indirectColor, colorVerts[badVerts[nBadVertex].m_ColorVertex].m_Color );
+					colorVertex_t &badColorVertex = colorVerts[badVerts[nBadVertex].m_ColorVertex];
+					badColorVertex.m_Position = bestPosition;
+					VectorAdd( directColor, indirectColor, badColorVertex.m_Color );
+					for ( auto &b : badColorVertex.m_BumpColors )
+						b = badColorVertex.m_Color;
 				}
 			}
 			
@@ -1564,7 +1691,7 @@ void CVradStaticPropMgr::SerializeLighting()
 		// allocate a buffer with enough padding for alignment
 		size = sizeof( HardwareVerts::FileHeader_t ) + 
 				m_StaticProps[i].m_MeshData.Count()*sizeof(HardwareVerts::MeshHeader_t) +
-				totalVertexes*4 + 2*512;
+				totalVertexes*4*g_numVradStaticPropsLightingStreams + 2*512;
 		utlBuf.EnsureCapacity( size );
 		Q_memset( utlBuf.Base(), 0, size );
 
@@ -1577,8 +1704,9 @@ void CVradStaticPropMgr::SerializeLighting()
 		// construct header
 		pVhvHdr->m_nVersion     = VHV_VERSION;
 		pVhvHdr->m_nChecksum    = m_StaticPropDict[m_StaticProps[i].m_ModelIdx].m_pStudioHdr->checksum;
-		pVhvHdr->m_nVertexFlags = VERTEX_COLOR;
-		pVhvHdr->m_nVertexSize  = 4;
+		// 3 streams: the 3 colors of a vertex fill the 12 bytes of a normal
+		pVhvHdr->m_nVertexFlags = g_numVradStaticPropsLightingStreams > 1 ? VERTEX_NORMAL : VERTEX_COLOR;
+		pVhvHdr->m_nVertexSize  = 4 * g_numVradStaticPropsLightingStreams;
 		pVhvHdr->m_nVertexes    = totalVertexes;
 		pVhvHdr->m_nMeshes      = m_StaticProps[i].m_MeshData.Count();
 
@@ -1593,19 +1721,54 @@ void CVradStaticPropMgr::SerializeLighting()
 			// construct vertexes
 			for (unsigned k=0; k<pMesh->m_nVertexes; k++)
 			{
-				Vector &vertexColor = m_StaticProps[i].m_MeshData[n].m_VertexColors[k];
+				if ( g_numVradStaticPropsLightingStreams > 1 && !g_bHDR )
+				{
+					// Without HDR, the engine stores bumped lightmaps with LinearToBumpedLightmap and the shaders
+					// read them with an sRGB fetch: store the 3 colors the same way so that the props match the brushes
+					const MeshData_t &meshData = m_StaticProps[i].m_MeshData[n];
+					Vector vLinear[NUM_BUMP_VECTS + 1];
+					for ( int nColor = 0; nColor <= NUM_BUMP_VECTS; ++nColor )
+					{
+						ColorRGBExp32 rgbColor;
+						VectorToColorRGBExp32( nColor == 0 ? meshData.m_VertexColors[k] : meshData.m_VertexBumpColors[k * NUM_BUMP_VECTS + nColor - 1], rgbColor );
+						ConvertRGBExp32ToLinear( &rgbColor, &vLinear[nColor] );
+					}
 
-				ColorRGBExp32 rgbColor;
-				VectorToColorRGBExp32( vertexColor, rgbColor );
-				unsigned char dstColor[4];
-				ConvertRGBExp32ToRGBA8888( &rgbColor, dstColor );
+					unsigned char flatColor[3], bumpColors[NUM_BUMP_VECTS][3];
+					ColorSpace::LinearToBumpedLightmap( vLinear[0].Base(), vLinear[1].Base(), vLinear[2].Base(), vLinear[3].Base(),
+						flatColor, bumpColors[0], bumpColors[1], bumpColors[2] );
 
-				// b,g,r,a order
-				pVertexData[0] = dstColor[2];
-				pVertexData[1] = dstColor[1];
-				pVertexData[2] = dstColor[0];
-				pVertexData[3] = dstColor[3];
-				pVertexData += 4;
+					for ( int nStream = 0; nStream < NUM_BUMP_VECTS; ++nStream )
+					{
+						// b,g,r,a order
+						pVertexData[0] = bumpColors[nStream][2];
+						pVertexData[1] = bumpColors[nStream][1];
+						pVertexData[2] = bumpColors[nStream][0];
+						pVertexData[3] = 255;
+						pVertexData += 4;
+					}
+					continue;
+				}
+
+				for ( int nStream = 0; nStream < g_numVradStaticPropsLightingStreams; ++nStream )
+				{
+					const MeshData_t &meshData = m_StaticProps[i].m_MeshData[n];
+					const Vector &vertexColor = g_numVradStaticPropsLightingStreams > 1
+						? meshData.m_VertexBumpColors[k * NUM_BUMP_VECTS + nStream]
+						: meshData.m_VertexColors[k];
+
+					ColorRGBExp32 rgbColor;
+					VectorToColorRGBExp32( vertexColor, rgbColor );
+					unsigned char dstColor[4];
+					ConvertRGBExp32ToRGBA8888( &rgbColor, dstColor );
+
+					// b,g,r,a order
+					pVertexData[0] = dstColor[2];
+					pVertexData[1] = dstColor[1];
+					pVertexData[2] = dstColor[0];
+					pVertexData[3] = dstColor[3];
+					pVertexData += 4;
+				}
 			}
 		}
 

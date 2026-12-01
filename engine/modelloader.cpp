@@ -100,6 +100,10 @@ extern	ConVar		r_rootlod;
 
 bool g_bLoadedMapHasBakedPropLighting = false;
 bool g_bBakedPropLightingNoSeparateHDR = false;  // Some maps only have HDR lighting on props, contained in the file for non-hdr light data
+int g_nBakedPropLightingStreams = 1;  // Baked colors per static prop vertex: 1, or 3 (one per bump basis vector) on maps built by a vrad that writes them
+
+// Read by the shader API and the shaders to pick the static lighting vertex format and shader combos.
+static ConVar r_staticlight_streams( "r_staticlight_streams", "1", FCVAR_HIDDEN, "Baked colors per static prop vertex in the loaded map (set by the map)" );
 
 double g_flAccumulatedModelLoadTime;
 double g_flAccumulatedModelLoadTimeStudio;
@@ -897,6 +901,7 @@ void Map_CheckFeatureFlags()
 {
 	g_bLoadedMapHasBakedPropLighting = false;
 	g_bBakedPropLightingNoSeparateHDR = false;
+	g_nBakedPropLightingStreams = 1;
 
 	if ( CMapLoadHelper::LumpSize( LUMP_MAP_FLAGS ) > 0 )
 	{
@@ -909,7 +914,13 @@ void Map_CheckFeatureFlags()
 			( flags_lump.m_LevelFlags & LVLFLAGS_BAKED_STATIC_PROP_LIGHTING_HDR ) != 0;
 		g_bBakedPropLightingNoSeparateHDR = 
 			( flags_lump.m_LevelFlags & LVLFLAGS_BAKED_STATIC_PROP_LIGHTING_HDR ) == 0;
+		if ( g_bLoadedMapHasBakedPropLighting && ( flags_lump.m_LevelFlags & LVLFLAGS_BAKED_STATIC_PROP_LIGHTING_3 ) )
+		{
+			g_nBakedPropLightingStreams = 3;
+		}
 	}
+
+	r_staticlight_streams.SetValue( g_nBakedPropLightingStreams );
 }
 
 //-----------------------------------------------------------------------------

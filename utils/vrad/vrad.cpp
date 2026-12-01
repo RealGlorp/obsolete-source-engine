@@ -2180,6 +2180,12 @@ void VRAD_LoadBSP( char const *pFilename )
 		g_LevelFlags &= ~( LVLFLAGS_BAKED_STATIC_PROP_LIGHTING_HDR | LVLFLAGS_BAKED_STATIC_PROP_LIGHTING_NONHDR );
 	}
 
+	// 3 colors per static prop vertex, one per bump basis vector
+	if ( g_bStaticPropLighting && g_numVradStaticPropsLightingStreams > 1 )
+		g_LevelFlags |= LVLFLAGS_BAKED_STATIC_PROP_LIGHTING_3;
+	else
+		g_LevelFlags &= ~LVLFLAGS_BAKED_STATIC_PROP_LIGHTING_3;
+
 	// now, we need to set our face ptr depending upon hdr, and if hdr, init it
 	if (g_bHDR)
 	{
@@ -2967,7 +2973,8 @@ void PrintUsage( int argc, char **argv )
 		"  -LargeDispSampleRadius  : This can be used if there are splotches of bounced light\n"
 		"                            on terrain. The compile will take longer, but it will gather\n"
 		"                            light across a wider area.\n"
-        "  -StaticPropLighting     : Generate baked static prop vertex lighting.\n"
+        "  -StaticPropLighting     : Generate baked static prop vertex lighting (3 colors per vertex, one\n"
+        "                            per bump basis vector, so bumped props follow their normal map).\n"
         "  -StaticPropPolys        : Perform shadow tests of static props at polygon precision.\n"
         "  -StaticPropIndirectMode : Override prop indirect lighting algorithm (0 - Balanced [CS:GO], 1 - Dark [SteamPipe], 2 - Bright [Orangebox]) (default: 0).\n"
         "  -StaticPropSampleScale  : Override prop indirect lighting sample scale factor (default 4).\n"
